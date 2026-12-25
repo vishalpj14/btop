@@ -313,7 +313,7 @@ namespace Mem {
 }
 
 namespace Spotify {
-	constexpr int height = 4, min_width = 36;
+	constexpr int height = 5, min_width = 36;
 
 	extern string box;
 	extern int x, y, width;

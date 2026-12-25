@@ -1,6 +1,7 @@
 # Spotify box for btop
 
-Shows what your Spotify account is playing on any device, at the bottom of btop.
+Shows what your Spotify account is playing on any device, in a box below `net`.
+It spans the full width when `proc` is hidden, or `mem` and `net` both are.
 Everything here runs on the machine that runs btop. Nothing is installed on the
 device that plays the music.
 
@@ -37,6 +38,9 @@ Copy its Client ID. The client secret is not needed.
 Open the printed link in a browser on any computer. After you approve it, the
 browser fails to load a `127.0.0.1` page. Copy that page's address from the
 address bar and paste it into the terminal.
+
+For a box in the colours of the album cover, also run `sudo apt install python3-pil`
+(Pillow). Without it, the box uses the btop theme.
 
 ## 4. Keep it running
 

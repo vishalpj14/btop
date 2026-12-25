@@ -1,6 +1,7 @@
 """Tests btop-spotify against a fake Spotify. Run: python3 contrib/spotify/test_btop_spotify.py"""
 import importlib.machinery
 import importlib.util
+import io
 import json
 import stat
 import tempfile
@@ -122,6 +123,39 @@ class Tests(unittest.TestCase):
         self.assertEqual(mod.poll()[1], 77)
         self.reply(403, {"error": {"status": 403, "message": "Premium required"}})
         self.assertIn("403: Premium required", mod.poll()[0]["message"])
+
+    @unittest.skipIf(mod.Image is None, "Pillow is not installed")
+    def test_cover_colors(self):
+        def cover(*halves):
+            img = mod.Image.new("RGB", (64, 64), halves[0])
+            img.paste(halves[-1], (0, 0, 64, 24))
+            out = io.BytesIO()
+            img.save(out, "JPEG")
+            return out.getvalue()
+
+        def rgb(text):
+            return [int(text[i:i + 2], 16) for i in (1, 3, 5)]
+
+        first, second = map(rgb, mod.cover_colors(cover((150, 10, 10), (10, 20, 160))))
+        self.assertEqual((first.index(max(first)), second.index(max(second))), (0, 2))
+        first, second = map(rgb, mod.cover_colors(cover((0, 90, 0))))
+        self.assertEqual((first.index(max(first)), second.index(max(second))), (1, 1))
+        self.assertGreaterEqual(max(first) + min(first), 278)  # dark covers are lightened
+        self.assertEqual(mod.cover_colors(cover((0, 0, 0), (255, 255, 255))), ("#a0a0a0", "#e0e0e0"))
+
+    def test_cover_download(self):
+        images = [{"url": "big", "width": 640}, {"url": f"{mod.API}/small", "width": 64}]
+        mod.colors_cache.clear()
+        with mock.patch.object(mod, "Image", object()), \
+                mock.patch.object(mod, "cover_colors", return_value=("#111111", "#222222")):
+            self.reply(500, {})
+            self.assertEqual(mod.accent(images), {})
+            self.reply(200, {})
+            for _ in range(2):  # the second time is cached
+                self.assertEqual(mod.accent(images), {"accent": "#111111", "accent2": "#222222"})
+        self.assertEqual([(s[0], s[1]) for s in Fake.seen], [("/small", None)] * 2)
+        with mock.patch.object(mod, "Image", None):
+            self.assertEqual(mod.accent(images), {})
 
     def test_offline(self):
         mod.API = "http://127.0.0.1:1"

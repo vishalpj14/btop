@@ -5,10 +5,13 @@
   btop-spotify once    fetch one time and print the result
   btop-spotify run     keep the box up to date (run this as a service)
 
-Only needs the Python standard library.
+Only needs the Python standard library. With Pillow installed (python3-pil on
+Debian) the box is coloured to match the album cover.
 """
 import base64
+import colorsys
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -19,6 +22,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 API = os.environ.get("BTOP_SPOTIFY_API", "https://api.spotify.com")
 ACCOUNTS = os.environ.get("BTOP_SPOTIFY_ACCOUNTS", "https://accounts.spotify.com")
@@ -126,6 +134,67 @@ def retry_after(headers):
         return 30
 
 
+def readable(rgb):
+    """Hex colour with the same hue, light enough for a dark terminal."""
+    h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
+    return "#" + "".join(f"{round(c * 255):02x}" for c in colorsys.hls_to_rgb(h, min(max(l, 0.55), 0.8), s))
+
+
+def cover_colors(data):
+    """The two most prominent colours of an image, as hex."""
+    with Image.open(io.BytesIO(data)) as img:
+        raw = img.convert("RGB").resize((48, 48)).tobytes()
+    bins = [[0.0, 0.0, 0.0, 0.0] for _ in range(12)]
+    for i in range(0, len(raw), 3):
+        rgb = raw[i:i + 3]
+        h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+        if s < 0.2 or v < 0.15:
+            continue  # greys and near black have no useful hue
+        found = bins[int(h * 12) % 12]
+        weight = s * v
+        found[0] += weight
+        for n in range(3):
+            found[n + 1] += rgb[n] * weight
+
+    def average(i):
+        return [c / bins[i][0] for c in bins[i][1:]]
+
+    order = sorted(range(12), key=lambda i: -bins[i][0])
+    if bins[order[0]][0] < 20:  # black and white cover
+        return "#a0a0a0", "#e0e0e0"
+    first = average(order[0])
+    for i in order[1:]:
+        apart = min((i - order[0]) % 12, (order[0] - i) % 12)
+        if apart > 1 and bins[i][0] > bins[order[0]][0] * 0.1:
+            return readable(first), readable(average(i))
+    return readable(first), readable([c + (255 - c) * 0.6 for c in first])
+
+
+colors_cache = {}
+
+
+def accent(images):
+    """Colours for the smallest version of a cover, or nothing if unavailable."""
+    images = [i for i in images or [] if i.get("url")]
+    if Image is None or not images:
+        return {}
+    url = min(images, key=lambda i: i.get("width") or 9999)["url"]
+    if url not in colors_cache:
+        try:
+            status, _, body = request(url)
+            if status != 200:
+                return {}
+            first, second = cover_colors(body)
+        except ApiError:
+            return {}  # try again at the next poll
+        except Exception as e:
+            print(f"Cannot read album cover: {e}", file=sys.stderr)
+            first = second = ""
+        colors_cache.clear()
+        colors_cache[url] = {"accent": first, "accent2": second}
+    return colors_cache[url]
+
+
 def fetch():
     """Returns the state to show, as a dict."""
     token = load_token()
@@ -158,6 +227,7 @@ def fetch():
         return {"status": "idle"}
 
     show = item.get("show") or {}
+    images = (item.get("album") or {}).get("images") or item.get("images") or show.get("images")
     artists = ", ".join(a.get("name") or "" for a in item.get("artists") or [])
     return {
         "status": "ok",
@@ -167,6 +237,7 @@ def fetch():
         "album": (item.get("album") or {}).get("name") or "",
         "progress_ms": data.get("progress_ms") or 0,
         "duration_ms": item.get("duration_ms") or 0,
+        **accent(images),
     }
 
 

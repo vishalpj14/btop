@@ -107,6 +107,38 @@ namespace Spotify {
 				? fmt::format("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 				: fmt::format("{}:{:02}", s / 60, s % 60);
 		}
+
+		struct Color {
+			int r = 0, g = 0, b = 0;
+			bool valid = false;
+		};
+
+		//* Convert "#rrggbb"
+		Color color(const string& hex) {
+			int value = 0;
+			if (hex.size() != 7 or hex[0] != '#') return {};
+			const char* end = hex.data() + hex.size();
+			const auto result = std::from_chars(hex.data() + 1, end, value, 16);
+			if (result.ec != std::errc{} or result.ptr != end) return {};
+			return {(value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF, true};
+		}
+
+		string escape(const Color& c) {
+			return Theme::dec_to_color(c.r, c.g, c.b, Config::getB("lowcolor"), "fg");
+		}
+
+		//* Progress bar fading from <from> to <to>
+		string progress_bar(const int bar_width, const int percent, const Color& from, const Color& to) {
+			string out;
+			const int filled = bar_width * percent / 100;
+			for (int i = 0; i < filled; ++i) {
+				const auto mix = [&](const int a, const int b) { return a + (b - a) * i / bar_width; };
+				out += escape({mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b), true}) + "■";
+			}
+			out += Theme::c("meter_bg");
+			for (int i = filled; i < bar_width; ++i) out += "■";
+			return out;
+		}
 	}
 
 	string draw(bool force_redraw) {
@@ -115,25 +147,12 @@ namespace Spotify {
 
 		static Draw::Meter meter;
 		static int meter_width = -1;
-
-		string out;
-		if (redraw) {
-			//? The other boxes normally cover the rest of the screen
-			if (Config::current_boxes.size() == 1) out += Term::clear;
-			out += box;
-			meter_width = -1;
-			redraw = false;
-		}
-
-		const int inner = width - 4;
-		const string blank(std::max(0, inner), ' ');
-		const string line1 = Mv::to(y + 1, x + 2), line2 = Mv::to(y + 2, x + 2);
-		out += Fx::ub + Theme::c("main_fg") + line1 + blank + line2 + blank + line1;
+		static string old_accent;
 
 		const auto state = read_state();
 		const auto now = static_cast<long long>(Tools::time_ms());
 		const string status = text(state, "status");
-		int space = inner;
+		const bool tty_mode = Config::getB("tty_mode");
 
 		string notice;
 		if (state.empty() or now - number(state, "heartbeat_ms") > stale_ms)
@@ -145,21 +164,48 @@ namespace Spotify {
 		else if (status != "ok")
 			notice = text(state, "message");
 
+		//? Colors of the album cover, the theme is used when there are none
+		const string accent = (notice.empty() and not tty_mode) ? text(state, "accent") : "";
+		const Color first = color(accent), second = color(text(state, "accent2"));
+		const bool colored = first.valid and second.valid;
+		const string line_color = colored ? escape(first) : Theme::c("cpu_box");
+		const string hi_color = colored ? escape(first) : Theme::c("hi_fg");
+		const string artist_color = colored ? escape(second) : Theme::c("main_fg");
+
+		string out;
+		if (redraw or accent != old_accent) {
+			//? The other boxes normally cover the rest of the screen
+			if (redraw and Config::current_boxes.size() == 1) out += Term::clear;
+			box = Draw::createBox(x, y, width, height, line_color, true, hi_color + 'S' + Theme::c("title") + "potify");
+			out += box;
+			old_accent = accent;
+			meter_width = -1;
+			redraw = false;
+		}
+
+		const int inner = width - 4;
+		const string blank(std::max(0, inner), ' ');
+		const string line1 = Mv::to(y + 1, x + 2), line2 = Mv::to(y + 2, x + 2), line3 = Mv::to(y + 3, x + 2);
+		out += Fx::ub + Theme::c("main_fg") + line1 + blank + line2 + blank + line3 + blank + line1;
+
+		int space = inner;
 		if (not notice.empty())
 			return out + Theme::c("inactive_fg") + fit(notice, space) + Fx::reset;
 
 		const bool playing = number(state, "playing") != 0;
-		const string icon = Config::getB("tty_mode") ? (playing ? "> " : "= ") : (playing ? "▶ " : "‖ ");
+		const string icon = tty_mode ? (playing ? "> " : "= ") : (playing ? "▶ " : "‖ ");
 		space -= 2;
-		out += Theme::c("hi_fg") + icon + Theme::c("title") + Fx::b + fit(text(state, "title"), space) + Fx::ub;
+		out += hi_color + icon + Theme::c("title") + Fx::b + fit(text(state, "title"), space) + Fx::ub;
+
+		space = inner;
 		const string artist = text(state, "artist"), album = text(state, "album");
-		if (not artist.empty() and space >= 8) {
-			space -= 3;
-			out += Theme::c("main_fg") + " - " + fit(artist, space);
-		}
+		out += line2 + artist_color + fit(artist, space);
 		if (not album.empty() and space >= 8) {
-			space -= 3;
-			out += Theme::c("inactive_fg") + " - " + fit(album, space);
+			if (not artist.empty()) {
+				space -= 3;
+				out += Theme::c("inactive_fg") + " - ";
+			}
+			out += Theme::c("inactive_fg") + fit(album, space);
 		}
 
 		const long long duration = number(state, "duration_ms");
@@ -168,13 +214,15 @@ namespace Spotify {
 			const long long elapsed = std::clamp(
 				number(state, "progress_ms") + (playing ? now - number(state, "fetched_ms") : 0), 0LL, duration);
 			const string left = format_time(elapsed), right = format_time(duration);
+			const int percent = static_cast<int>(elapsed * 100 / duration);
 			const int new_width = inner - static_cast<int>(left.size() + right.size()) - 2;
 			if (new_width != meter_width) {
 				meter_width = new_width;
 				meter = Draw::Meter{meter_width, "free"};
 			}
-			out += line2 + Theme::c("main_fg") + left + ' ' + meter(static_cast<int>(elapsed * 100 / duration))
-				+ Theme::c("main_fg") + ' ' + Mv::to(y + 2, x + 2 + inner - static_cast<int>(right.size())) + right;
+			out += line3 + Theme::c("main_fg") + left + ' '
+				+ (colored ? progress_bar(meter_width, percent, first, second) : meter(percent))
+				+ Theme::c("main_fg") + Mv::to(y + 3, x + 2 + inner - static_cast<int>(right.size())) + right;
 		}
 
 		return out + Fx::reset;
