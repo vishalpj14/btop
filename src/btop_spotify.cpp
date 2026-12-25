@@ -196,7 +196,7 @@ namespace Spotify {
 
 		int space = inner;
 		if (not notice.empty())
-			return out + Theme::c("inactive_fg") + fit(notice, space) + Fx::reset;
+			return out + Theme::c("main_fg") + fit(notice, space) + Fx::reset;
 
 		const bool playing = number(state, "playing") != 0;
 		const string icon = tty_mode ? (playing ? "> " : "= ") : (playing ? "▶ " : "‖ ");
@@ -208,14 +208,14 @@ namespace Spotify {
 		out += Mv::to(top + 1, x + 2) + artist_color + fit(artist, space);
 		if (tall) {
 			space = inner;
-			out += Mv::to(top + 2, x + 2) + Theme::c("inactive_fg") + fit(album, space);
+			out += Mv::to(top + 2, x + 2) + Theme::c("main_fg") + fit(album, space);
 		}
 		else if (not album.empty() and space >= 8) {
 			if (not artist.empty()) {
 				space -= 3;
-				out += Theme::c("inactive_fg") + " - ";
+				out += Theme::c("main_fg") + " - ";
 			}
-			out += Theme::c("inactive_fg") + fit(album, space);
+			out += Theme::c("main_fg") + fit(album, space);
 		}
 
 		const long long duration = number(state, "duration_ms");
