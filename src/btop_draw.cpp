@@ -2283,7 +2283,7 @@ namespace Draw {
 		if (Spotify::shown) boxes = s_replace(boxes, "spotify", "");
 		const bool spotify_column = Spotify::shown and boxes.contains("proc") and (boxes.contains("mem") or boxes.contains("net"));
 		//? Height available to boxes that are not above or below the spotify box
-		const int full_height = spotify_column ? Term::height : term_height;
+		const int full_height = term_height + (spotify_column ? Spotify::height : 0);
 
 		Cpu::shown = boxes.contains("cpu");
 	#ifdef GPU_SUPPORT
@@ -2561,7 +2561,7 @@ namespace Draw {
 		if (Spotify::shown) {
 			using namespace Spotify;
 			redraw = true;
-			width = spotify_column ? Term::width - Proc::width : Term::width;
+			width = Term::width - (spotify_column ? Proc::width : 0);
 			x = (spotify_column and proc_left) ? Term::width - width + 1 : 1;
 			y = term_height + 1 - (spotify_column and cpu_bottom ? Cpu::height : 0);
 			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, Theme::c("hi_fg") + 'S' + Theme::c("title") + "potify");
