@@ -1,3 +1,68 @@
+# btop with Spotify
+
+An unofficial fork of [btop](https://github.com/aristocratos/btop) with a box that shows
+what you are playing on Spotify:
+
+* song, artist, album and a live progress bar
+* colours taken from the album cover
+* synced lyrics, when [LRCLIB](https://lrclib.net) has them
+
+Play music on your phone or PC and see it in btop on your server. Nothing is installed on
+the device that plays the music. The Spotify code in this fork was mostly written with AI.
+
+## Install
+
+You need Linux with GCC 14 or newer, and Spotify Premium to create your own Spotify app.
+
+**1. Build btop** (Debian 13 or similar)
+
+```bash
+sudo apt install -y git make g++ python3 python3-pil fonts-noto-core
+git clone -b spotify-box https://github.com/vishalpj14/btop.git
+cd btop
+make && make install PREFIX="$HOME/.local"
+```
+
+On Ubuntu 24.04, also install `g++-14` and build with `make CXX=g++-14`.
+
+**2. Install the helper** that talks to Spotify
+
+```bash
+install -Dm755 contrib/spotify/btop-spotify ~/.local/bin/btop-spotify
+install -Dm644 contrib/spotify/btop-spotify.service ~/.config/systemd/user/btop-spotify.service
+```
+
+**3. Create a Spotify app** at <https://developer.spotify.com/dashboard>. Tick **Web API**,
+set the redirect URI to exactly `http://127.0.0.1:8888/callback`, and copy the Client ID.
+You do not need the client secret.
+
+**4. Log in**
+
+```bash
+~/.local/bin/btop-spotify login
+```
+
+Open the printed link in any browser and approve it. The browser then shows a page that
+does not load, which is expected. Copy its full address and paste it into the terminal.
+
+**5. Start it**
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now btop-spotify
+~/.local/bin/btop
+```
+
+Press <kbd>Shift</kbd>+<kbd>S</kbd> to show the Spotify box. Do not run btop with `sudo`, or
+the box stays on "Waiting for the btop-spotify helper".
+
+More details and troubleshooting: [contrib/spotify](contrib/spotify/README.md).
+
+**Everything below is the original btop README.** Its packages and downloads do not include
+the Spotify box.
+
+---
+
 # ![btop++](Img/logo.png)
 
 <a href="https://repology.org/project/btop/versions">
