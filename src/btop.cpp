@@ -643,6 +643,16 @@ namespace Runner {
 					}
 				}
 
+				//? SPOTIFY
+				if (v_contains(conf.boxes, "spotify")) {
+					try {
+						if (not pause_output) output += Spotify::draw(conf.force_redraw);
+					}
+					catch (const std::exception& e) {
+						throw std::runtime_error("Spotify:: -> " + string{e.what()});
+					}
+				}
+
 			}
 			catch (const std::exception& e) {
 				Global::exit_error_msg = fmt::format("Exception in runner thread -> {}", e.what());
@@ -1094,7 +1104,7 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 
 	//? Print out box outlines
 	const bool term_sync = Config::getB("terminal_sync");
-	cout << (term_sync ? Term::sync_start : "") << Cpu::box << Mem::box << Net::box << Proc::box << (term_sync ? Term::sync_end : "") << flush;
+	cout << (term_sync ? Term::sync_start : "") << Cpu::box << Mem::box << Net::box << Proc::box << Spotify::box << (term_sync ? Term::sync_end : "") << flush;
 
 
 	//? ------------------------------------------------ MAIN LOOP ----------------------------------------------------

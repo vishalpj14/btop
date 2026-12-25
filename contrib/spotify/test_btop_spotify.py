@@ -1,0 +1,172 @@
+"""Tests btop-spotify against a fake Spotify. Run: python3 contrib/spotify/test_btop_spotify.py"""
+import importlib.machinery
+import importlib.util
+import json
+import stat
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+path = str(Path(__file__).with_name("btop-spotify"))
+loader = importlib.machinery.SourceFileLoader("btop_spotify", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("btop_spotify", loader))
+loader.exec_module(mod)
+
+TRACK = {"is_playing": True, "progress_ms": 1000, "currently_playing_type": "track", "item": {
+    "name": "Déjà\x1b[31m\nVu", "duration_ms": 200000, "album": {"name": "Album"},
+    "artists": [{"name": "A"}, {"name": "日本"}]}}
+
+
+class Fake(BaseHTTPRequestHandler):
+    replies, seen = [], []
+
+    def handle_one(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        self.seen.append((self.path, self.headers.get("Authorization"), dict(urllib.parse.parse_qsl(body))))
+        status, data, headers = self.replies.pop(0)
+        raw = b"" if data is None else json.dumps(data).encode()
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        if status != 204:
+            self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    do_GET = do_POST = handle_one
+
+    def log_message(self, *_):
+        pass
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mod.API = mod.ACCOUNTS = f"http://127.0.0.1:{self.server.server_port}"
+        mod.TOKEN_FILE = Path(tmp.name) / "conf/token.json"
+        mod.STATE_FILE = Path(tmp.name) / "cache/state"
+        Fake.replies, Fake.seen = [], []
+        self.token()
+
+    def token(self, **extra):
+        mod.save_token({"client_id": "cid", "access_token": "old", "refresh_token": "r1",
+                        "expires_at": time.time() + 999, **extra})
+
+    def reply(self, status, data=None, **headers):
+        Fake.replies.append((status, data, {k.replace("_", "-"): v for k, v in headers.items()}))
+
+    def test_track(self):
+        self.reply(200, TRACK)
+        state, delay = mod.poll()
+        self.assertEqual((state["status"], state["playing"], state["artist"], delay), ("ok", 1, "A, 日本", 5))
+        mod.write_state(state)
+        text = mod.STATE_FILE.read_text(encoding="utf-8")
+        self.assertIn("title=Déjà [31m Vu\n", text)
+        self.assertNotIn("\x1b", text)
+        self.assertIn("heartbeat_ms=", text)
+        self.assertEqual(Fake.seen[0][1], "Bearer old")
+
+    def test_polls_early_at_track_end(self):
+        self.reply(200, {**TRACK, "progress_ms": 198000})
+        self.assertEqual(mod.poll()[1], 3)
+
+    def test_paused_idle_ad_episode(self):
+        self.reply(200, {**TRACK, "is_playing": False})
+        self.assertEqual(mod.poll()[0]["playing"], 0)
+        self.reply(204)
+        self.assertEqual(mod.poll()[0]["status"], "idle")
+        self.reply(200, {"is_playing": True, "item": None, "currently_playing_type": "ad"})
+        self.assertEqual(mod.poll()[0]["title"], "Advertisement")
+        self.reply(200, {"is_playing": True, "progress_ms": 1, "item": {
+            "name": "Ep", "duration_ms": 9000, "show": {"name": "Show"}}})
+        self.assertEqual(mod.poll()[0]["artist"], "Show")
+
+    def test_expired_access_token_refreshes_and_stores_rotated_token(self):
+        self.token(expires_at=0)
+        self.reply(200, {"access_token": "new", "expires_in": 3600, "refresh_token": "r2"})
+        self.reply(204)
+        mod.poll()
+        self.assertEqual(Fake.seen[0][2], {"grant_type": "refresh_token", "refresh_token": "r1", "client_id": "cid"})
+        self.assertEqual(Fake.seen[1][1], "Bearer new")
+        self.assertEqual(mod.load_token()["refresh_token"], "r2")
+        self.assertEqual(stat.S_IMODE(mod.TOKEN_FILE.stat().st_mode), 0o600)
+
+    def test_401_refreshes_once_and_keeps_unrotated_token(self):
+        self.reply(401, {"error": {"message": "expired"}})
+        self.reply(200, {"access_token": "new"})
+        self.reply(401, {"error": {"message": "still bad"}})
+        state, _ = mod.poll()
+        self.assertEqual(state["message"], "Spotify HTTP 401: still bad")
+        self.assertEqual(mod.load_token()["refresh_token"], "r1")
+
+    def test_dead_login(self):
+        self.token(expires_at=0)
+        self.reply(400, {"error": "invalid_grant"})
+        self.assertEqual(mod.poll()[0]["status"], "login_needed")
+        self.assertEqual(mod.load_token(), {"client_id": "cid"})
+        self.assertEqual(mod.poll()[0]["status"], "login_needed")  # makes no request
+        self.assertEqual(len(Fake.seen), 1)
+
+    def test_rate_limit_and_forbidden(self):
+        self.reply(429, {}, Retry_After="77")
+        self.assertEqual(mod.poll()[1], 77)
+        self.reply(403, {"error": {"status": 403, "message": "Premium required"}})
+        self.assertIn("403: Premium required", mod.poll()[0]["message"])
+
+    def test_offline(self):
+        mod.API = "http://127.0.0.1:1"
+        self.assertIn("Cannot reach", mod.poll()[0]["message"])
+
+    def login(self, change=lambda url: url):
+        printed = []
+
+        def answer(prompt):
+            if prompt.startswith("Client ID"):
+                return "cid2"
+            url = next(p for p in printed if "/authorize?" in p)
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+            self.challenge = q["code_challenge"]
+            return change(f"{q['redirect_uri']}?code=abc&state={q['state']}")
+
+        with mock.patch("builtins.input", answer), \
+                mock.patch("builtins.print", lambda *a, **k: printed.append(" ".join(a))):
+            mod.login()
+
+    def test_login(self):
+        self.reply(200, {"access_token": "a", "expires_in": 3600, "refresh_token": "r"})
+        self.login()
+        sent = Fake.seen[0][2]
+        self.assertEqual((sent["code"], sent["client_id"]), ("abc", "cid2"))
+        digest = mod.hashlib.sha256(sent["code_verifier"].encode()).digest()
+        self.assertEqual(mod.base64.urlsafe_b64encode(digest).rstrip(b"=").decode(), self.challenge)
+        self.assertEqual(mod.load_token()["refresh_token"], "r")
+
+    def test_login_rejects_wrong_state(self):
+        with self.assertRaises(SystemExit):
+            self.login(lambda url: url + "x")
+        self.assertEqual(Fake.seen, [])
+
+    def test_run_only_polls_while_btop_runs(self):
+        class Stop(Exception):
+            pass
+        self.reply(204)
+        with mock.patch.object(mod, "btop_running", side_effect=[False, True, True, Stop]), \
+                mock.patch.object(mod.time, "sleep"):
+            with self.assertRaises(Stop):
+                mod.run()
+        self.assertEqual(len(Fake.seen), 1)
+        self.assertIn("status=idle", mod.STATE_FILE.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

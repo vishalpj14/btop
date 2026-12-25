@@ -1,0 +1,10 @@
+[Unit]
+Description=Spotify now playing for btop
+
+[Service]
+ExecStart=%h/.local/bin/btop-spotify run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -143,6 +143,10 @@ namespace Term {
 		for (int i = 0; i < gpu; i++)
 			height += Gpu::gpu_b_height_offsets[i] + 4;
 	#endif
+		if (boxes.contains("spotify")) {
+			height += Spotify::height;
+			if (width < Spotify::min_width) width = Spotify::min_width;
+		}
 
 		return { width, height };
 	}

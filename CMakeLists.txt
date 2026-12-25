@@ -54,6 +54,7 @@ add_library(libbtop OBJECT
   src/btop_log.cpp
   src/btop_menu.cpp
   src/btop_shared.cpp
+  src/btop_spotify.cpp
   src/btop_theme.cpp
   src/btop_tools.cpp
 )
