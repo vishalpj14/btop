@@ -1,5 +1,7 @@
 # btop with Spotify
 
+![btop with the Spotify box, showing the song, progress and live lyrics](Img/spotify.jpg)
+
 An unofficial fork of [btop](https://github.com/aristocratos/btop) with a box that shows
 what you are playing on Spotify:
 
