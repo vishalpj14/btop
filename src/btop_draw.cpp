@@ -643,7 +643,7 @@ namespace Cpu {
 			}
 
 			//? Graphs & meters
-			const int graph_default_width = x + width - b_width - 3;
+			const int graph_default_width = width - b_width - 2;
 
 			auto init_graphs = [&](vector<Draw::Graph>& graphs, const int graph_height, int& graph_width, const string& graph_field, bool invert) {
 			#ifdef GPU_SUPPORT
@@ -2277,13 +2277,16 @@ namespace Draw {
 		Cpu::height = Mem::height = Net::height = Proc::height = 0;
 		Cpu::redraw = Mem::redraw = Net::redraw = Proc::redraw = true;
 
-		//* The spotify box goes below mem and net when they share the width with proc, otherwise below all boxes
+		//* The spotify box goes to the left of cpu if there is room, else below mem and net if they share the width
+		//* with proc, else below all boxes
 		Spotify::shown = boxes.contains("spotify");
-		const int term_height = Term::height - (Spotify::shown ? Spotify::height : 0);
 		if (Spotify::shown) boxes = s_replace(boxes, "spotify", "");
-		const bool spotify_column = Spotify::shown and boxes.contains("proc") and (boxes.contains("mem") or boxes.contains("net"));
+		const int corner_width = clamp(static_cast<int>(Term::width * 28 / 100), Spotify::min_width, 60);
+		const bool spotify_corner = Spotify::shown and boxes.contains("cpu") and Term::width - corner_width >= Cpu::min_width;
+		const int term_height = Term::height - (Spotify::shown and not spotify_corner ? Spotify::min_height : 0);
+		const bool spotify_column = Spotify::shown and not spotify_corner and boxes.contains("proc") and (boxes.contains("mem") or boxes.contains("net"));
 		//? Height available to boxes that are not above or below the spotify box
-		const int full_height = term_height + (spotify_column ? Spotify::height : 0);
+		const int full_height = term_height + (spotify_column ? Spotify::min_height : 0);
 
 		Cpu::shown = boxes.contains("cpu");
 	#ifdef GPU_SUPPORT
@@ -2323,7 +2326,7 @@ namespace Draw {
 				: 0;
 		#endif
             const bool show_temp = (Config::getB("check_temp") and got_sensors);
-			width = round((double)Term::width * width_p / 100);
+			width = round((double)Term::width * width_p / 100) - (spotify_corner ? corner_width : 0);
 		#ifdef GPU_SUPPORT
 			if (Gpu::shown != 0 and not (Mem::shown or Net::shown or Proc::shown)) {
 				height = term_height - Gpu::total_height - gpus_extra_height;
@@ -2334,7 +2337,7 @@ namespace Draw {
 		#else
 			height = max(8, (int)ceil((double)term_height * (trim(boxes) == "cpu" ? 100 : height_p) / 100));
 		#endif
-			x = 1;
+			x = spotify_corner ? corner_width + 1 : 1;
 			y = cpu_bottom ? full_height - height + 1 : 1;
 
 		#ifdef GPU_SUPPORT
@@ -2561,9 +2564,18 @@ namespace Draw {
 		if (Spotify::shown) {
 			using namespace Spotify;
 			redraw = true;
-			width = Term::width - (spotify_column ? Proc::width : 0);
-			x = (spotify_column and proc_left) ? Term::width - width + 1 : 1;
-			y = term_height + 1 - (spotify_column and cpu_bottom ? Cpu::height : 0);
+			if (spotify_corner) {
+				x = 1;
+				y = Cpu::y;
+				width = corner_width;
+				height = Cpu::height;
+			}
+			else {
+				width = Term::width - (spotify_column ? Proc::width : 0);
+				height = min_height;
+				x = (spotify_column and proc_left) ? Term::width - width + 1 : 1;
+				y = term_height + 1 - (spotify_column and cpu_bottom ? Cpu::height : 0);
+			}
 			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, Theme::c("hi_fg") + 'S' + Theme::c("title") + "potify");
 		}
 	}

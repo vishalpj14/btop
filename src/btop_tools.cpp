@@ -144,7 +144,7 @@ namespace Term {
 			height += Gpu::gpu_b_height_offsets[i] + 4;
 	#endif
 		if (boxes.contains("spotify")) {
-			height += Spotify::height;
+			height += Spotify::min_height;
 			if (width < Spotify::min_width) width = Spotify::min_width;
 		}
 

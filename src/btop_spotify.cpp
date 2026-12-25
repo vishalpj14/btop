@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 
 namespace Spotify {
 	string box;
-	int x = 1, y = 1, width = 20;
+	int x = 1, y = 1, width = 20, height = min_height;
 	bool shown = false, redraw = true;
 
 	namespace {
@@ -185,8 +185,14 @@ namespace Spotify {
 
 		const int inner = width - 4;
 		const string blank(std::max(0, inner), ' ');
-		const string line1 = Mv::to(y + 1, x + 2), line2 = Mv::to(y + 2, x + 2), line3 = Mv::to(y + 3, x + 2);
-		out += Fx::ub + Theme::c("main_fg") + line1 + blank + line2 + blank + line3 + blank + line1;
+		out += Fx::ub + Theme::c("main_fg");
+		for (int row = 1; row < height - 1; ++row) out += Mv::to(y + row, x + 2) + blank;
+
+		//? With enough height the album gets its own line and the text is centered vertically
+		const bool tall = height >= 7;
+		const int top = y + 1 + (tall ? (height - 7) / 2 : 0);
+		const int bar_y = top + (tall ? 4 : 2);
+		out += Mv::to(top, x + 2);
 
 		int space = inner;
 		if (not notice.empty())
@@ -199,8 +205,12 @@ namespace Spotify {
 
 		space = inner;
 		const string artist = text(state, "artist"), album = text(state, "album");
-		out += line2 + artist_color + fit(artist, space);
-		if (not album.empty() and space >= 8) {
+		out += Mv::to(top + 1, x + 2) + artist_color + fit(artist, space);
+		if (tall) {
+			space = inner;
+			out += Mv::to(top + 2, x + 2) + Theme::c("inactive_fg") + fit(album, space);
+		}
+		else if (not album.empty() and space >= 8) {
 			if (not artist.empty()) {
 				space -= 3;
 				out += Theme::c("inactive_fg") + " - ";
@@ -220,9 +230,9 @@ namespace Spotify {
 				meter_width = new_width;
 				meter = Draw::Meter{meter_width, "free"};
 			}
-			out += line3 + Theme::c("main_fg") + left + ' '
+			out += Mv::to(bar_y, x + 2) + Theme::c("main_fg") + left + ' '
 				+ (colored ? progress_bar(meter_width, percent, first, second) : meter(percent))
-				+ Theme::c("main_fg") + Mv::to(y + 3, x + 2 + inner - static_cast<int>(right.size())) + right;
+				+ Theme::c("main_fg") + Mv::to(bar_y, x + 2 + inner - static_cast<int>(right.size())) + right;
 		}
 
 		return out + Fx::reset;

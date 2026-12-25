@@ -313,10 +313,10 @@ namespace Mem {
 }
 
 namespace Spotify {
-	constexpr int height = 5, min_width = 36;
+	constexpr int min_width = 36, min_height = 5;
 
 	extern string box;
-	extern int x, y, width;
+	extern int x, y, width, height;
 	extern bool shown, redraw;
 
 	//* Draw contents of spotify box from the state written by the btop-spotify helper

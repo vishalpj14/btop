@@ -1,7 +1,8 @@
 # Spotify box for btop
 
-Shows what your Spotify account is playing on any device, in a box below `net`.
-It spans the full width when `proc` is hidden, or `mem` and `net` both are.
+Shows what your Spotify account is playing on any device, in a box to
+the left of `cpu`. It moves to the bottom if the terminal is narrower than 96 columns
+or `cpu` is hidden.
 Everything here runs on the machine that runs btop. Nothing is installed on the
 device that plays the music.
 
