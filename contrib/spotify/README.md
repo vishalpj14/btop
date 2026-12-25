@@ -43,6 +43,13 @@ address bar and paste it into the terminal.
 For a box in the colours of the album cover, also run `sudo apt install python3-pil`
 (Pillow). Without it, the box uses the btop theme.
 
+Lyrics come from [LRCLIB](https://lrclib.net), a free community site. It receives the
+title, artist, album and length of each song you play while btop is open, but nothing
+about your Spotify account. Some songs are missing or slightly out of sync there.
+
+Lyrics in Malayalam, Tamil, Hindi and other scripts need a font on the computer that
+shows the terminal. For the server's own screen: `sudo apt install fonts-noto-core`.
+
 ## 4. Keep it running
 
     install -Dm644 contrib/spotify/btop-spotify.service ~/.config/systemd/user/btop-spotify.service

@@ -53,7 +53,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        mod.API = mod.ACCOUNTS = f"http://127.0.0.1:{self.server.server_port}"
+        mod.API = mod.ACCOUNTS = mod.LRCLIB = f"http://127.0.0.1:{self.server.server_port}"
         mod.TOKEN_FILE = Path(tmp.name) / "conf/token.json"
         mod.STATE_FILE = Path(tmp.name) / "cache/state"
         Fake.replies, Fake.seen = [], []
@@ -156,6 +156,56 @@ class Tests(unittest.TestCase):
         self.assertEqual([(s[0], s[1]) for s in Fake.seen], [("/small", None)] * 2)
         with mock.patch.object(mod, "Image", None):
             self.assertEqual(mod.accent(images), {})
+
+    SONG = {"title": "Song - Tamil", "artists": ["Composer", "Singer"], "album": "Film", "duration_ms": 200000}
+
+    def test_parse_lrc(self):
+        self.assertEqual(mod.parse_lrc("[ar:x]\n[00:05.5]b\n[00:01.25][01:00]a [x]\n[00:07.00]\njunk"),
+                         [(1250, "a [x]"), (5500, "b"), (7000, ""), (60000, "a [x]")])
+        self.assertEqual(mod.parse_lrc("[offset:+500]\n[00:02.000]a"), [(1500, "a")])
+
+    def test_lyrics_exact(self):
+        self.reply(200, {"syncedLyrics": "[00:01.00]a"})
+        self.assertEqual(mod.find_lyrics(self.SONG), [(1000, "a")])
+        self.assertIn("duration=200", Fake.seen[0][0])
+        self.assertIsNone(Fake.seen[0][1])  # no Spotify token for lrclib
+
+    def test_lyrics_search_filters_and_prefers_album(self):
+        def hit(text, **changes):
+            return {"syncedLyrics": f"[00:01.00]{text}", "duration": 200, "artistName": "singer",
+                    "albumName": "Other", **changes}
+        self.reply(404, {})
+        self.reply(200, [hit("length", duration=230), hit("artist", artistName="Nobody"), hit("x", syncedLyrics=None)])
+        self.reply(200, [hit("other"), hit("right", albumName="FILM", duration=202)])
+        self.assertEqual(mod.find_lyrics(self.SONG), [(1000, "right")])
+
+    def test_lyrics_none_falls_back_to_short_title(self):
+        self.reply(404, {})
+        for _ in range(4):
+            self.reply(200, [])
+        self.assertEqual(mod.find_lyrics(self.SONG), [])
+        self.assertIn("track_name=Song&", Fake.seen[3][0])
+
+    def test_lyrics_cached_and_retried(self):
+        lyrics, state = mod.Lyrics(), {"_song": self.SONG}
+        self.reply(500, {})
+        with mock.patch.object(mod.sys, "stderr", io.StringIO()):
+            self.assertFalse(lyrics.update(state))
+        self.assertFalse(lyrics.update(state))  # waits before trying again
+        self.assertEqual(len(Fake.seen), 1)
+        lyrics.retry = 0
+        self.reply(200, {"syncedLyrics": "[00:01.00]\u0d28\u0d4d\u200d"})
+        self.assertTrue(lyrics.update(state))
+        again = {"_song": self.SONG}
+        lyrics.attach(again)
+        self.assertFalse(lyrics.update(again))
+        mod.write_state(again)
+        text = mod.STATE_FILE.read_text(encoding="utf-8")
+        self.assertIn("lyrics=ok\nline=1000 \u0d28\u0d4d\u200d\n", text)
+        self.assertNotIn("_song", text)
+        other = {"_song": {**self.SONG, "title": "Next"}}
+        lyrics.attach(other)
+        self.assertNotIn("_lyrics", other)
 
     def test_offline(self):
         mod.API = "http://127.0.0.1:1"

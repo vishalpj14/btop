@@ -13,6 +13,8 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <unistd.h>
@@ -34,7 +36,10 @@ namespace Spotify {
 		//* The helper refreshes its state at least every 10 seconds while btop is running
 		constexpr long long stale_ms = 30'000;
 
-		using State = std::unordered_map<string, string>;
+		struct State {
+			std::unordered_map<string, string> values;
+			vector<std::pair<long long, string>> lyrics; // start in milliseconds and text
+		};
 
 		//* Read the state file as the real user, in case btop is running with the SUID bit set
 		State read_state() {
@@ -50,12 +55,19 @@ namespace Spotify {
 			if (fs::is_regular_file(path, ec)) {
 				std::ifstream file(path);
 				string line;
-				for (int i = 0; i < 32 and std::getline(file, line); ++i) {
+				for (int i = 0; i < 2000 and std::getline(file, line); ++i) {
 					const auto split = line.find('=');
 					if (split == string::npos) continue;
 					string value = line.substr(split + 1);
 					std::erase_if(value, [](const unsigned char c) { return c < 0x20 or c == 0x7F; });
-					state[line.substr(0, split)] = value;
+					const string key = line.substr(0, split);
+					if (key == "line") {
+						long long start = 0;
+						std::from_chars(value.data(), value.data() + value.size(), start);
+						const auto space = value.find(' ');
+						state.lyrics.emplace_back(start, space == string::npos ? "" : value.substr(space + 1));
+					}
+					else state.values[key] = value;
 				}
 			}
 
@@ -65,8 +77,8 @@ namespace Spotify {
 		}
 
 		string text(const State& state, const string& key) {
-			const auto it = state.find(key);
-			return it == state.end() ? "" : it->second;
+			const auto it = state.values.find(key);
+			return it == state.values.end() ? "" : it->second;
 		}
 
 		long long number(const State& state, const string& key) {
@@ -99,6 +111,32 @@ namespace Spotify {
 				pos += len;
 			}
 			return str.substr(0, pos);
+		}
+
+		//* Split <str> at spaces into rows of at most <row_width> columns
+		vector<string> wrap(const string& str, const int row_width) {
+			vector<string> rows;
+			string row;
+			int space = row_width;
+			for (string word : Tools::ssplit(str)) {
+				int left = space - (row.empty() ? 0 : 1);
+				if (left > 0 and fit(word, left) == word) {
+					row += (row.empty() ? "" : " ") + word;
+					space = left;
+					continue;
+				}
+				if (not row.empty()) rows.push_back(row);
+				//? Break words that are longer than a whole row
+				while (true) {
+					space = row_width;
+					row = fit(word, space);
+					if (row.empty() or row.size() == word.size()) break;
+					rows.push_back(row);
+					word.erase(0, row.size());
+				}
+			}
+			if (not row.empty()) rows.push_back(row);
+			return rows;
 		}
 
 		string format_time(const long long ms) {
@@ -155,7 +193,7 @@ namespace Spotify {
 		const bool tty_mode = Config::getB("tty_mode");
 
 		string notice;
-		if (state.empty() or now - number(state, "heartbeat_ms") > stale_ms)
+		if (state.values.empty() or now - number(state, "heartbeat_ms") > stale_ms)
 			notice = "Waiting for the btop-spotify helper...";
 		else if (status == "login_needed")
 			notice = "Not logged in, run: btop-spotify login";
@@ -188,10 +226,11 @@ namespace Spotify {
 		out += Fx::ub + Theme::c("main_fg");
 		for (int row = 1; row < height - 1; ++row) out += Mv::to(y + row, x + 2) + blank;
 
-		//? With enough height the album gets its own line and the text is centered vertically
+		//? With enough height the album gets its own line and lyrics are shown below, without lyrics the text is centered
 		const bool tall = height >= 7;
-		const int top = y + 1 + (tall ? (height - 7) / 2 : 0);
-		const int bar_y = top + (tall ? 4 : 2);
+		const bool lyrics = height >= 8 and notice.empty() and not state.lyrics.empty();
+		const int top = y + 1 + (tall and not lyrics ? (height - 7) / 2 : 0);
+		const int bar_y = top + (lyrics ? 3 : tall ? 4 : 2);
 		out += Mv::to(top, x + 2);
 
 		int space = inner;
@@ -219,9 +258,10 @@ namespace Spotify {
 		}
 
 		const long long duration = number(state, "duration_ms");
+		long long elapsed = 0;
 		if (duration > 0) {
 			//? Advance the position between updates from the helper
-			const long long elapsed = std::clamp(
+			elapsed = std::clamp(
 				number(state, "progress_ms") + (playing ? now - number(state, "fetched_ms") : 0), 0LL, duration);
 			const string left = format_time(elapsed), right = format_time(duration);
 			const int percent = static_cast<int>(elapsed * 100 / duration);
@@ -233,6 +273,28 @@ namespace Spotify {
 			out += Mv::to(bar_y, x + 2) + Theme::c("main_fg") + left + ' '
 				+ (colored ? progress_bar(meter_width, percent, first, second) : meter(percent))
 				+ Theme::c("main_fg") + Mv::to(bar_y, x + 2 + inner - static_cast<int>(right.size())) + right;
+		}
+
+		if (lyrics) {
+			//? The current line in color followed by the next ones, or only the next ones before the first line
+			int row_y = bar_y + 2;
+			const int end_y = y + height - 1;
+			size_t next = 0;
+			while (next < state.lyrics.size() and state.lyrics[next].first <= elapsed) ++next;
+			for (size_t i = next > 0 ? next - 1 : 0; i < state.lyrics.size() and row_y < end_y; ++i) {
+				const bool current = i + 1 == next;
+				auto rows = wrap(state.lyrics[i].second, inner);
+				if (rows.empty()) {
+					if (not current) continue;
+					rows.push_back(tty_mode ? "..." : "♪");
+				}
+				out += current ? hi_color + Fx::b : Fx::ub + Theme::c("main_fg");
+				for (const auto& row : rows) {
+					if (row_y >= end_y) break;
+					out += Mv::to(row_y++, x + 2) + row;
+				}
+				out += Fx::ub;
+			}
 		}
 
 		return out + Fx::reset;

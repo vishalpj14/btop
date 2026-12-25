@@ -1114,8 +1114,8 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 	}
 	uint64_t update_ms = Config::getI("update_ms");
 	auto future_time = time_ms();
-	//? The spotify box is redrawn more often than <update_ms> to keep the play time ticking
-	constexpr uint64_t spotify_ms = 500;
+	//? The spotify box is redrawn more often than <update_ms> to keep the play time and lyrics in sync
+	constexpr uint64_t spotify_ms = 250;
 	uint64_t spotify_time = 0;
 
 	try {
@@ -1192,7 +1192,7 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 					else Input::process(Input::get());
 				}
 
-				//? Break the loop at 1000ms intervals (500ms with spotify box shown) or if input polling was interrupted
+				//? Break the loop at 1000ms intervals (250ms with spotify box shown) or if input polling was interrupted
 				else break;
 
 			}

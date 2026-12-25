@@ -6,7 +6,8 @@
   btop-spotify run     keep the box up to date (run this as a service)
 
 Only needs the Python standard library. With Pillow installed (python3-pil on
-Debian) the box is coloured to match the album cover.
+Debian) the box is coloured to match the album cover. Synced lyrics come from
+lrclib.net, which receives the title, artist, album and length of each song.
 """
 import base64
 import colorsys
@@ -14,6 +15,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -30,6 +32,7 @@ except ImportError:
 
 API = os.environ.get("BTOP_SPOTIFY_API", "https://api.spotify.com")
 ACCOUNTS = os.environ.get("BTOP_SPOTIFY_ACCOUNTS", "https://accounts.spotify.com")
+LRCLIB = os.environ.get("BTOP_SPOTIFY_LRCLIB", "https://lrclib.net")
 REDIRECT_URI = "http://127.0.0.1:8888/callback"
 SCOPE = "user-read-currently-playing"
 
@@ -195,6 +198,86 @@ def accent(images):
     return colors_cache[url]
 
 
+def parse_lrc(text):
+    """[(milliseconds, line)] from text in LRC format."""
+    lines, offset = [], 0
+    for line in text.splitlines():
+        if found := re.match(r"\[offset:\s*([+-]?\d+)\]", line, re.I):
+            offset = int(found[1])
+        stamps = re.match(r"(?:\s*\[\d+:\d+(?:[.:]\d+)?\])+", line)
+        if not stamps:
+            continue
+        for m, s, frac in re.findall(r"\[(\d+):(\d+)(?:[.:](\d+))?\]", stamps[0]):
+            ms = (int(m) * 60 + int(s)) * 1000 + int((frac or "0")[:3].ljust(3, "0"))
+            lines.append((max(0, ms - offset), line[stamps.end():].strip()))
+    return sorted(lines, key=lambda entry: entry[0])
+
+
+def lrclib(path, **query):
+    status, _, body = request(f"{LRCLIB}/api/{path}?" + urllib.parse.urlencode(query),
+                              headers={"User-Agent": "btop-spotify/1.0"})
+    if status == 404:
+        return None
+    if status != 200:
+        raise ApiError(f"Lyrics HTTP {status}")
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise ApiError("Unexpected answer from lrclib") from e
+
+
+def find_lyrics(song):
+    """Synced lyrics of a song, an empty list if there are none."""
+    title, album, length = song["title"], song["album"], song["duration_ms"] / 1000
+    artists = [a.casefold() for a in song["artists"]]
+
+    exact = lrclib("get", track_name=title, artist_name=song["artists"][0], album_name=album, duration=round(length))
+    if exact and exact.get("syncedLyrics"):
+        return parse_lrc(exact["syncedLyrics"])
+
+    def usable(hit):
+        by = (hit.get("artistName") or "").casefold()
+        return (hit.get("syncedLyrics") and abs((hit.get("duration") or 0) - length) <= 3
+                and by and any(a in by or by in a for a in artists))
+
+    # The full title goes first: a shortened one also finds versions in other languages
+    short = re.split(r"\s+[-\u2013(\[]", title)[0]
+    for query in ({"track_name": title, "artist_name": song["artists"][0]}, {"track_name": title},
+                  {"track_name": short, "artist_name": song["artists"][0]}, {"track_name": short}):
+        hits = [hit for hit in lrclib("search", **query) or [] if usable(hit)]
+        if hits:
+            best = min(hits, key=lambda hit: ((hit.get("albumName") or "").casefold() != album.casefold(),
+                                              abs(hit["duration"] - length)))
+            return parse_lrc(best["syncedLyrics"])
+    return []
+
+
+class Lyrics:
+    """Remembers the lyrics of the current song."""
+
+    def __init__(self):
+        self.song, self.lines, self.retry = None, None, 0.0
+
+    def attach(self, state):
+        if state.get("_song") and state["_song"] == self.song and self.lines is not None:
+            state["_lyrics"] = self.lines
+
+    def update(self, state):
+        """Look up a new song. Returns True if <state> got lyrics it did not have."""
+        song = state.get("_song")
+        if not song or "_lyrics" in state or (song == self.song and time.monotonic() < self.retry):
+            return False
+        self.song, self.lines = song, None
+        try:
+            self.lines = find_lyrics(song)
+        except Exception as e:  # lyrics must never stop the rest
+            print(f"Cannot get lyrics: {e}", file=sys.stderr)
+            self.retry = time.monotonic() + 60
+            return False
+        self.attach(state)
+        return True
+
+
 def fetch():
     """Returns the state to show, as a dict."""
     token = load_token()
@@ -205,10 +288,14 @@ def fetch():
 
     url = API + "/v1/me/player/currently-playing?additional_types=track,episode"
     for attempt in range(2):
+        asked = time.time()
         status, headers, body = request(url, headers={"Authorization": "Bearer " + token["access_token"]})
         if status != 401 or attempt:
             break
         refresh(token)
+
+    # Spotify read the position about halfway through the request
+    fetched_ms = int((asked + time.time()) / 2 * 1000)
 
     if status == 204 or (status == 200 and not body):
         return {"status": "idle"}
@@ -228,16 +315,24 @@ def fetch():
 
     show = item.get("show") or {}
     images = (item.get("album") or {}).get("images") or item.get("images") or show.get("images")
-    artists = ", ".join(a.get("name") or "" for a in item.get("artists") or [])
+    artists = [a["name"] for a in item.get("artists") or [] if a.get("name")]
+    song = {
+        "title": item.get("name") or "",
+        "artists": artists,
+        "album": (item.get("album") or {}).get("name") or "",
+        "duration_ms": item.get("duration_ms") or 0,
+    }
     return {
         "status": "ok",
         "playing": int(playing),
         "title": item.get("name") or "Unknown",
-        "artist": artists or show.get("name") or "",
+        "artist": ", ".join(artists) or show.get("name") or "",
         "album": (item.get("album") or {}).get("name") or "",
         "progress_ms": data.get("progress_ms") or 0,
         "duration_ms": item.get("duration_ms") or 0,
+        "fetched_ms": fetched_ms,
         **accent(images),
+        **({"_song": song} if artists and song["title"] else {}),
     }
 
 
@@ -251,7 +346,6 @@ def poll():
         return {"status": "error", "message": str(e)}, e.retry_after
     except Exception as e:  # keep the service alive on unexpected data
         return {"status": "error", "message": f"{type(e).__name__}: {e}"}, 30
-    state["fetched_ms"] = int(time.time() * 1000)
     if not state.get("playing"):
         return state, POLL_IDLE
     left = (state.get("duration_ms", 0) - state.get("progress_ms", 0)) / 1000
@@ -261,13 +355,18 @@ def poll():
 def clean(value):
     """One line, without control, formatting or escape characters."""
     text = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c
-                   for c in str(value) if unicodedata.category(c) not in ("Cf", "Cs"))
+                   for c in str(value)
+                   # Indic scripts need the zero width (non-)joiner
+                   if c in "\u200c\u200d" or unicodedata.category(c) not in ("Cf", "Cs"))
     return " ".join(text.split())
 
 
 def write_state(state):
-    lines = [f"{k}={clean(v)}\n" for k, v in state.items()]
+    lines = [f"{k}={clean(v)}\n" for k, v in state.items() if not k.startswith("_")]
     lines.append(f"heartbeat_ms={int(time.time() * 1000)}\n")
+    if "_lyrics" in state:
+        lines.append(f"lyrics={'ok' if state['_lyrics'] else 'none'}\n")
+        lines += [f"line={ms} {clean(text)}\n" for ms, text in state["_lyrics"]]
     write_atomic(STATE_FILE, "".join(lines), 0o600)
 
 
@@ -283,6 +382,7 @@ def btop_running():
 
 def run():
     state, next_poll, next_write = None, 0.0, 0.0
+    lyrics = Lyrics()
     while True:
         # Do not spend API requests while nobody is looking
         if btop_running():
@@ -290,10 +390,14 @@ def run():
             if state is None or now >= next_poll:
                 state, delay = poll()
                 next_poll = time.monotonic() + delay
+                lyrics.attach(state)
                 next_write = 0.0
             if now >= next_write:
                 write_state(state)
                 next_write = now + HEARTBEAT
+                # After writing, so that a slow lookup does not delay the song itself
+                if lyrics.update(state):
+                    write_state(state)
         time.sleep(1)
 
 
@@ -336,8 +440,12 @@ def login():
 
 def once():
     state, _ = poll()
+    Lyrics().update(state)
     for key, value in state.items():
-        print(f"{key}={clean(value)}")
+        if not key.startswith("_"):
+            print(f"{key}={clean(value)}")
+    if "_lyrics" in state:
+        print(f"lyrics={len(state['_lyrics'])} lines")
     return 0 if state["status"] in ("ok", "idle") else 1
 
 
