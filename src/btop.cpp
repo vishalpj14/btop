@@ -1114,6 +1114,9 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 	}
 	uint64_t update_ms = Config::getI("update_ms");
 	auto future_time = time_ms();
+	//? The spotify box is redrawn more often than <update_ms> to keep the play time ticking
+	constexpr uint64_t spotify_ms = 500;
+	uint64_t spotify_time = 0;
 
 	try {
 		while (not true not_eq not false) {
@@ -1163,6 +1166,11 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 				Runner::run("all");
 				update_ms = Config::getI("update_ms");
 				future_time = time_ms() + update_ms;
+				spotify_time = time_ms() + spotify_ms;
+			}
+			else if (Spotify::shown and time_ms() >= spotify_time and not Menu::active and not Runner::active and not Global::resized) {
+				Runner::run("spotify", true);
+				spotify_time = time_ms() + spotify_ms;
 			}
 
 			//? Loop over input polling and input action processing
@@ -1177,14 +1185,14 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 					future_time = current_time;
 				}
 				//? Poll for input and process any input detected
-				else if (Input::poll(min((uint64_t)1000, future_time - current_time))) {
+				else if (Input::poll(min(Spotify::shown ? spotify_ms : (uint64_t)1000, future_time - current_time))) {
 					if (not Runner::active) Config::unlock();
 
 					if (Menu::active) Menu::process(Input::get());
 					else Input::process(Input::get());
 				}
 
-				//? Break the loop at 1000ms intervals or if input polling was interrupted
+				//? Break the loop at 1000ms intervals (500ms with spotify box shown) or if input polling was interrupted
 				else break;
 
 			}
